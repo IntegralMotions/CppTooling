@@ -17,6 +17,11 @@ on:
         required: false
         type: string
         default: 'tests/**|build/**'
+      tidy_extensions:
+        description: File extensions passed directly to clang-tidy
+        required: false
+        type: string
+        default: 'c,cc,cpp,cxx'
 
 jobs:
   build-and-test:
@@ -58,25 +63,42 @@ jobs:
       - name: Build
         run: make BUILD_TYPE=${{ matrix.build_type }} build
 
-      - name: C/C++ Lint (clang-format + clang-tidy)
+      - name: C/C++ Format
+        uses: cpp-linter/cpp-linter-action@v2
+        id: formatter
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          version: '22'
+          style: 'file'
+          tidy-checks: '-*'
+          database: build
+          files-changed-only: false
+          file-annotations: true
+          thread-comments: false
+          ignore-tidy: '*'
+          ignore-format: ${{ inputs.ignore_format }}
+
+      - name: C/C++ Tidy
         uses: cpp-linter/cpp-linter-action@v2
         id: linter
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           version: '22'
-          style: 'file'
+          style: ''
+          extensions: ${{ inputs.tidy_extensions }}
           tidy-checks: ''
           database: build
           files-changed-only: false
           file-annotations: true
           thread-comments: ${{ github.event_name == 'pull_request' && 'update' }}
           ignore-tidy: ${{ inputs.ignore_tidy }}
-          ignore-format: ${{ inputs.ignore_format }}
+          ignore-format: '*'
 
       - name: Fail on lint issues
         if: |
-          steps.linter.outputs.clang-format-checks-failed > 0 ||
+          steps.formatter.outputs.clang-format-checks-failed > 0 ||
           steps.linter.outputs.clang-tidy-checks-failed > 0
         run: exit 1
 
