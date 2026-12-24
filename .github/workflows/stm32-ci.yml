@@ -68,6 +68,11 @@ on:
         required: false
         type: string
         default: update
+      combined_lint_comment:
+        description: Publish one native cpp-linter report for the entire PR matrix
+        required: false
+        type: boolean
+        default: false
 
     secrets:
       DEPENDENCY_TOKEN:
@@ -289,6 +294,7 @@ jobs:
 
       - name: Run cpp-linter
         id: linter
+        if: ${{ !inputs.combined_lint_comment || github.event_name != 'pull_request' }}
         uses: cpp-linter/cpp-linter-action@v2.19.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -304,12 +310,103 @@ jobs:
           ignore-tidy: ${{ steps.lint_paths.outputs.ignore }}
           extra-args: ${{ steps.arm_includes.outputs.args }}
 
+      # Use the same CLI and report generator as cpp-linter-action v2.19.0.
+      # Capture the report in the producing step, before GitHub rotates its summary file.
+      - name: Set up lint report tooling
+        if: ${{ inputs.combined_lint_comment && github.event_name == 'pull_request' }}
+        uses: astral-sh/setup-uv@v7
+
+      - name: Run cpp-linter and save its report
+        id: combined_linter
+        if: ${{ inputs.combined_lint_comment && github.event_name == 'pull_request' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PROJECT: ${{ matrix.project }}
+          CLANG_VERSION: ${{ inputs.clang_version }}
+          DATABASE: ${{ matrix.project }}/${{ inputs.release_database }}
+          FILES_CHANGED_ONLY: ${{ inputs.files_changed_only }}
+          IGNORE: ${{ steps.lint_paths.outputs.ignore }}
+          EXTRA_ARGS: ${{ steps.arm_includes.outputs.args }}
+        run: |
+          set -euo pipefail
+          for tool in clang-format clang-tidy; do
+            uvx --from clang-tools==1.1.0 clang-tools install "$tool" --version "$CLANG_VERSION"
+          done
+          uvx --from cpp-linter==1.12.1 --with clang-tools==1.1.0 cpp-linter \
+            --version="$CLANG_VERSION" --style=file --tidy-checks='' \
+            --database="$DATABASE" --files-changed-only="$FILES_CHANGED_ONLY" \
+            --ignore-tidy="$IGNORE" --ignore-format="$IGNORE" --extra-arg="$EXTRA_ARGS" \
+            --file-annotations=true --thread-comments=false --step-summary=true
+          if grep -Eq '^checks-failed=[1-9][0-9]*$' "$GITHUB_OUTPUT"; then
+            {
+              printf '## %s\n' "$PROJECT"
+              cat "$GITHUB_STEP_SUMMARY"
+            } > "$RUNNER_TEMP/stm32-lint-report.md"
+            echo 'report=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload lint report
+        if: steps.combined_linter.outputs.report == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stm32-lint-${{ github.run_attempt }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/stm32-lint-report.md
+          if-no-files-found: error
+
       - name: Fail on lint issues
         if: |
           steps.linter.outputs.clang-format-checks-failed > 0 ||
-          steps.linter.outputs.clang-tidy-checks-failed > 0
+          steps.linter.outputs.clang-tidy-checks-failed > 0 ||
+          steps.combined_linter.outputs.report == 'true'
         run: exit 1
 
       - name: Remove private dependency credentials
         if: always()
         run: rm -f "$HOME/.git-credentials"
+
+  lint-comment:
+    needs: build
+    if: >-
+      !cancelled() && inputs.combined_lint_comment && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: stm32-lint-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/stm32-lint-reports
+      - name: Publish native lint reports
+        uses: actions/github-script@v8
+        env:
+          REPORT_DIRECTORY: ${{ runner.temp }}/stm32-lint-reports
+          BUILD_RESULT: ${{ needs.build.result }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const pr = context.payload.pull_request;
+            const issue = {...context.repo, issue_number: pr.number};
+            const marker = '<!-- stm32-lint-report -->';
+            const directory = process.env.REPORT_DIRECTORY;
+            const reports = fs.existsSync(directory)
+              ? fs.readdirSync(directory).sort().map(name =>
+                  fs.readFileSync(path.join(directory, name, 'stm32-lint-report.md'), 'utf8'))
+              : [];
+            const current = await github.rest.pulls.get({...context.repo, pull_number: pr.number});
+            if (current.data.head.sha !== pr.head.sha) return;
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const previous = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith(marker));
+            if (!reports.length && !previous) return;
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const summary = reports.join('\n\n---\n\n') ||
+              (process.env.BUILD_RESULT === 'success' ? 'Lint passed.' : 'Build incomplete; lint results unavailable.');
+            const body = `${marker}\n[STM32 CI run](${runUrl})\n\n${summary.slice(0, 60000)}` +
+              (summary.length > 60000 ? '\n\nReport truncated. See the job summaries for all findings.' : '');
+            if (previous) {
+              await github.rest.issues.updateComment({...context.repo, comment_id: previous.id, body});
+            } else {
+              await github.rest.issues.createComment({...issue, body});
+            }
