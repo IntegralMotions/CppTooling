@@ -14,6 +14,8 @@ Checks: >
   -modernize-use-trailing-return-type,
   -portability-avoid-pragma-once,
   -performance-no-int-to-ptr,
+  -readability-convert-member-functions-to-static,
+  -readability-function-cognitive-complexity,
   -clang-analyzer-core.FixedAddressDereference
 
 WarningsAsErrors: ''

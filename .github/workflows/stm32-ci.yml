@@ -24,7 +24,7 @@ on:
         type: string
         default: 13.3.rel1
       clang_version:
-        description: clang-format and clang-tidy major version
+        description: clang-format and clang-tidy major version, or an exact version when combined_lint_comment is enabled
         required: false
         type: string
         default: '22'
@@ -294,7 +294,7 @@ jobs:
 
       - name: Run cpp-linter
         id: linter
-        if: ${{ !inputs.combined_lint_comment || github.event_name != 'pull_request' }}
+        if: ${{ !inputs.combined_lint_comment }}
         uses: cpp-linter/cpp-linter-action@v2.19.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -313,12 +313,12 @@ jobs:
       # Use the same CLI and report generator as cpp-linter-action v2.19.0.
       # Capture the report in the producing step, before GitHub rotates its summary file.
       - name: Set up lint report tooling
-        if: ${{ inputs.combined_lint_comment && github.event_name == 'pull_request' }}
+        if: inputs.combined_lint_comment
         uses: astral-sh/setup-uv@v7
 
       - name: Run cpp-linter and save its report
         id: combined_linter
-        if: ${{ inputs.combined_lint_comment && github.event_name == 'pull_request' }}
+        if: inputs.combined_lint_comment
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PROJECT: ${{ matrix.project }}
@@ -329,11 +329,19 @@ jobs:
           EXTRA_ARGS: ${{ steps.arm_includes.outputs.args }}
         run: |
           set -euo pipefail
-          for tool in clang-format clang-tidy; do
-            uvx --from clang-tools==1.1.0 clang-tools install "$tool" --version "$CLANG_VERSION"
-          done
-          uvx --from cpp-linter==1.12.1 --with clang-tools==1.1.0 cpp-linter \
-            --version="$CLANG_VERSION" --style=file --tidy-checks='' \
+          if [[ "$CLANG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # uv exposes the pinned tools on PATH inside the linter environment.
+            tools=(--with "clang-format==$CLANG_VERSION" --with "clang-tidy==$CLANG_VERSION")
+            linter_version=
+          else
+            for tool in clang-format clang-tidy; do
+              uvx --from clang-tools==1.1.0 clang-tools install "$tool" --version "$CLANG_VERSION"
+            done
+            tools=(--with clang-tools==1.1.0)
+            linter_version="$CLANG_VERSION"
+          fi
+          uvx --from cpp-linter==1.12.1 "${tools[@]}" cpp-linter \
+            --version="$linter_version" --style=file --tidy-checks='' \
             --database="$DATABASE" --files-changed-only="$FILES_CHANGED_ONLY" \
             --ignore-tidy="$IGNORE" --ignore-format="$IGNORE" --extra-arg="$EXTRA_ARGS" \
             --file-annotations=true --thread-comments=false --step-summary=true
@@ -346,7 +354,7 @@ jobs:
           fi
 
       - name: Upload lint report
-        if: steps.combined_linter.outputs.report == 'true'
+        if: github.event_name == 'pull_request' && steps.combined_linter.outputs.report == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: stm32-lint-${{ github.run_attempt }}-${{ strategy.job-index }}
