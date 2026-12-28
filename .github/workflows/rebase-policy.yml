@@ -1,0 +1,13 @@
+name: Rebase policy
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rebase-policy:
+    name: Rebase policy
+    uses: ./.github/workflows/require-rebase.yml
