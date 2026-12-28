@@ -344,7 +344,7 @@ jobs:
       # Capture the report in the producing step, before GitHub rotates its summary file.
       - name: Set up lint report tooling
         if: inputs.combined_lint_comment
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Run cpp-linter and save its report
         id: combined_linter
