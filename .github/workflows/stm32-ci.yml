@@ -9,7 +9,7 @@ on:
         type: string
         default: '["DualMCS", "ExpansionBoard"]'
       runner:
-        description: GitHub-hosted runner label
+        description: GitHub-hosted runner label or JSON array of self-hosted runner labels
         required: false
         type: string
         default: ubuntu-24.04
@@ -88,7 +88,7 @@ on:
 jobs:
   build:
     name: Build ${{ matrix.project }}
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ fromJSON(startsWith(inputs.runner, '[') && inputs.runner || toJSON(inputs.runner)) }}
 
     permissions:
       contents: read
@@ -100,31 +100,25 @@ jobs:
       matrix:
         project: ${{ fromJSON(inputs.projects) }}
 
+    env:
+      # Only the build steps receive the token. Do not write to the runner's Git config or credential store.
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: credential.https://github.com.helper
+      GIT_CONFIG_VALUE_0: ''
+      GIT_CONFIG_KEY_1: credential.https://github.com.helper
+      GIT_CONFIG_VALUE_1: >-
+        !f() { if [ "$1" = get ] && [ -n "${DEPENDENCY_TOKEN:-}" ]; then
+        printf 'username=x-access-token\npassword=%s\n' "$DEPENDENCY_TOKEN"; fi; }; f
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Configure access to private dependencies
-        env:
-          DEPENDENCY_TOKEN: ${{ secrets.DEPENDENCY_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          # actions/checkout configures the current repository's GITHUB_TOKEN
-          # as an HTTP authorization header. Remove it so Git can use the
-          # dependency token for IntegralCoreUtilities.
-          git config --local --unset-all \
-            http.https://github.com/.extraheader || true
-
-          git config --global credential.helper store
-
-          printf 'https://x-access-token:%s@github.com\n' \
-            "$DEPENDENCY_TOKEN" > "$HOME/.git-credentials"
-
-          chmod 600 "$HOME/.git-credentials"
+          persist-credentials: false
 
       - name: Install build tools
+        if: runner.environment == 'github-hosted'
         env:
           CMAKE_VERSION: ${{ inputs.cmake_version }}
           ARM_TOOLCHAIN_VERSION: ${{ inputs.arm_toolchain_version }}
@@ -177,6 +171,39 @@ jobs:
             $SUDO unzip -q /tmp/stm32cubeh7.zip -d /opt/st/stm32cube
           fi
 
+      - name: Set up tools without modifying the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          CMAKE_VERSION: ${{ inputs.cmake_version }}
+          ARM_TOOLCHAIN_VERSION: ${{ inputs.arm_toolchain_version }}
+        run: |
+          set -euo pipefail
+          for tool in curl make ninja tar xz; do
+            if ! command -v "$tool" >/dev/null; then
+              echo "::error::Install $tool on the self-hosted runner and make it available on PATH."
+              exit 1
+            fi
+          done
+
+          tools="$(mktemp -d "$RUNNER_TEMP/stm32-tools.XXXXXX")"
+          echo "STM32_JOB_TOOLS=$tools" >> "$GITHUB_ENV"
+          if ! command -v cmake >/dev/null || [[ "$(cmake --version | sed -n '1s/^cmake version //p')" != "$CMAKE_VERSION" ]]; then
+            curl -fsSL "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.sh" \
+              -o "$tools/cmake.sh"
+            mkdir "$tools/cmake"
+            bash "$tools/cmake.sh" --skip-license --prefix="$tools/cmake"
+            echo "$tools/cmake/bin" >> "$GITHUB_PATH"
+          fi
+
+          arm_dir="/opt/arm-gnu-toolchain-${ARM_TOOLCHAIN_VERSION}-x86_64-arm-none-eabi"
+          if [[ ! -x "$arm_dir/bin/arm-none-eabi-gcc" ]]; then
+            arm_url="https://developer.arm.com/-/media/Files/downloads/gnu/${ARM_TOOLCHAIN_VERSION}/binrel/arm-gnu-toolchain-${ARM_TOOLCHAIN_VERSION}-x86_64-arm-none-eabi.tar.xz"
+            curl -fsSL "$arm_url" -o "$tools/arm.tar.xz"
+            tar -xJf "$tools/arm.tar.xz" -C "$tools"
+            arm_dir="$tools/${arm_dir##*/}"
+          fi
+          echo "$arm_dir/bin" >> "$GITHUB_PATH"
+
       - name: Show tool versions
         run: |
           set -euxo pipefail
@@ -197,6 +224,7 @@ jobs:
       - name: Build Debug
         working-directory: ${{ matrix.project }}
         env:
+          DEPENDENCY_TOKEN: ${{ secrets.DEPENDENCY_TOKEN }}
           BUILD_TARGET: ${{ inputs.debug_target }}
           MAKE_ARGUMENTS: ${{ inputs.make_arguments }}
         run: |
@@ -208,6 +236,7 @@ jobs:
       - name: Build Release
         working-directory: ${{ matrix.project }}
         env:
+          DEPENDENCY_TOKEN: ${{ secrets.DEPENDENCY_TOKEN }}
           BUILD_TARGET: ${{ inputs.release_target }}
           MAKE_ARGUMENTS: ${{ inputs.make_arguments }}
         run: |
@@ -226,8 +255,9 @@ jobs:
           ARM_GXX="$(command -v arm-none-eabi-g++)"
           ARM_SYSROOT="$(realpath "$("$ARM_GXX" -print-sysroot)")"
 
-          "$ARM_GXX" -v -E -x c++ /dev/null 2>&1 |
-            tee /tmp/arm-gxx-includes.txt
+          includes="$(mktemp "$RUNNER_TEMP/arm-gxx-includes.XXXXXX")"
+          trap 'rm -f "$includes"' EXIT
+          "$ARM_GXX" -v -E -x c++ /dev/null 2>&1 | tee "$includes"
 
           ARGS="--target=arm-none-eabi --sysroot=$ARM_SYSROOT"
 
@@ -263,7 +293,7 @@ jobs:
                   print
                 }
               }
-            ' /tmp/arm-gxx-includes.txt
+            ' "$includes"
           )
 
           if [ -n "$EXTRA_TIDY_ARGS" ]; then
@@ -368,16 +398,16 @@ jobs:
           steps.combined_linter.outputs.report == 'true'
         run: exit 1
 
-      - name: Remove private dependency credentials
-        if: always()
-        run: rm -f "$HOME/.git-credentials"
+      - name: Remove job-local tools
+        if: always() && env.STM32_JOB_TOOLS != ''
+        run: rm -rf -- "$STM32_JOB_TOOLS"
 
   lint-comment:
     needs: build
     if: >-
       !cancelled() && inputs.combined_lint_comment && github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(startsWith(inputs.runner, '[') && inputs.runner || toJSON(inputs.runner)) }}
     permissions:
       actions: read
       pull-requests: write
