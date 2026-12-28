@@ -23,7 +23,7 @@ jobs:
           echo "::error::This workflow must be called from a pull_request workflow."
           exit 1
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
