@@ -1,0 +1,46 @@
+name: Rebase policy
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  require-rebase:
+    name: Require rebase
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check pull request event
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "::error::This workflow must be called from a pull_request workflow."
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify branch is rebased
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"; then
+            echo "::error::The PR branch is behind or has diverged from its target. Rebase onto the latest target branch and push again."
+            exit 1
+          fi
+
+          merges=$(git rev-list --merges "$BASE_SHA..$HEAD_SHA")
+          if [[ -n "$merges" ]]; then
+            echo "::error::The PR introduces merge commits. Rebase the feature branch instead of merging the target branch into it."
+            printf '%s\n' "$merges"
+            exit 1
+          fi
+
+          echo "The PR branch is up to date and introduces no merge commits."
