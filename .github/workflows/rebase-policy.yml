@@ -11,3 +11,29 @@ jobs:
   rebase-policy:
     name: Rebase policy
     uses: ./.github/workflows/require-rebase.yml
+
+  rebase-help:
+    name: Link to GitHub rebase controls
+    needs: rebase-policy
+    if: >-
+      failure() && needs.rebase-policy.outputs.behind == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const marker = '<!-- cpptooling-rebase-help -->';
+            const params = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, params);
+            if (comments.some(comment => comment.user?.login === 'github-actions[bot]' && comment.body?.includes(marker))) {
+              return;
+            }
+
+            const url = `${context.payload.pull_request.html_url}#partial-pull-merging`;
+            await github.rest.issues.createComment({
+              ...params,
+              body: `${marker}\nIf this branch is behind its target, [open the PR update controls](${url}) and choose **Update branch ▾ → Update with rebase → Rebase branch**. GitHub reruns the PR checks after the update.`,
+            });

@@ -2,6 +2,10 @@ name: Rebase policy
 
 on:
   workflow_call:
+    outputs:
+      behind:
+        description: Whether the PR head is missing commits from its target branch
+        value: ${{ jobs.require-rebase.outputs.behind }}
 
 permissions:
   contents: read
@@ -10,6 +14,8 @@ jobs:
   require-rebase:
     name: Require rebase
     runs-on: ubuntu-latest
+    outputs:
+      behind: ${{ steps.verify.outputs.behind }}
     steps:
       - name: Check pull request event
         if: github.event_name != 'pull_request'
@@ -24,6 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify branch is rebased
+        id: verify
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -32,6 +39,7 @@ jobs:
           set -euo pipefail
 
           if ! git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"; then
+            echo "behind=true" >> "$GITHUB_OUTPUT"
             echo "::error::The PR branch is behind or has diverged from its target. Rebase onto the latest target branch and push again."
             exit 1
           fi
