@@ -417,7 +417,7 @@ jobs:
           pattern: stm32-lint-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/stm32-lint-reports
       - name: Publish native lint reports
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           REPORT_DIRECTORY: ${{ runner.temp }}/stm32-lint-reports
           BUILD_RESULT: ${{ needs.build.result }}
