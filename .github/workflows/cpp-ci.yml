@@ -92,7 +92,7 @@ jobs:
 
       - name: Publish test report
         if: ${{ always() && steps.test.outcome != 'skipped' }}
-        uses: dorny/test-reporter@v1
+        uses: dorny/test-reporter@v3
         with:
           name: GoogleTest (${{ matrix.os }} / ${{ matrix.build_type }})
           path: build/test-results.xml
