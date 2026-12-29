@@ -325,7 +325,7 @@ jobs:
       - name: Run cpp-linter
         id: linter
         if: ${{ !inputs.combined_lint_comment }}
-        uses: cpp-linter/cpp-linter-action@v2.24.3
+        uses: cpp-linter/cpp-linter-action@v3.1.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
