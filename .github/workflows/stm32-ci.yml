@@ -385,7 +385,7 @@ jobs:
 
       - name: Upload lint report
         if: github.event_name == 'pull_request' && steps.combined_linter.outputs.report == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stm32-lint-${{ github.run_attempt }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/stm32-lint-report.md
@@ -412,7 +412,7 @@ jobs:
       actions: read
       pull-requests: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: stm32-lint-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/stm32-lint-reports
