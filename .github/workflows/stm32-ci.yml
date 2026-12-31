@@ -429,9 +429,16 @@ jobs:
             const issue = {...context.repo, issue_number: pr.number};
             const marker = '<!-- stm32-lint-report -->';
             const directory = process.env.REPORT_DIRECTORY;
+            // A single matching artifact may be extracted directly into the download directory.
+            // Multiple artifacts are extracted into separate artifact-name directories.
+            const reportName = 'stm32-lint-report.md';
             const reports = fs.existsSync(directory)
-              ? fs.readdirSync(directory).sort().map(name =>
-                  fs.readFileSync(path.join(directory, name, 'stm32-lint-report.md'), 'utf8'))
+              ? fs.readdirSync(directory, {withFileTypes: true})
+                  .sort((a, b) => a.name.localeCompare(b.name))
+                  .filter(entry => entry.isDirectory() || (entry.isFile() && entry.name === reportName))
+                  .map(entry => fs.readFileSync(
+                    entry.isDirectory() ? path.join(directory, entry.name, reportName) : path.join(directory, entry.name),
+                    'utf8'))
               : [];
             const current = await github.rest.pulls.get({...context.repo, pull_number: pr.number});
             if (current.data.head.sha !== pr.head.sha) return;
