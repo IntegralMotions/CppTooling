@@ -54,7 +54,7 @@ on:
         type: string
         default: 'Core/Inc/App|Core/Src/App|Core/Inc/bldc|Core/Src/bldc'
       extra_tidy_args:
-        description: Additional compiler arguments passed to clang-tidy
+        description: Additional compiler arguments passed to clang-tidy. With -xc++, the build's C++ standard is inferred when unambiguous and not explicitly set.
         required: false
         type: string
         default: ''
@@ -249,6 +249,7 @@ jobs:
         id: arm_includes
         env:
           EXTRA_TIDY_ARGS: ${{ inputs.extra_tidy_args }}
+          DATABASE: ${{ matrix.project }}/${{ inputs.release_database }}/compile_commands.json
         run: |
           set -euxo pipefail
 
@@ -298,6 +299,46 @@ jobs:
 
           if [ -n "$EXTRA_TIDY_ARGS" ]; then
             ARGS="$ARGS $EXTRA_TIDY_ARGS"
+          fi
+
+          # A standalone header can borrow a C compile command from the mixed
+          # C/C++ database. Forcing C++ mode alone leaves its C standard in place.
+          CXX_STANDARD_ARG="$(python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import shlex
+          import sys
+
+          extra = shlex.split(os.environ["EXTRA_TIDY_ARGS"])
+          cxx_modes = {"c++", "c++-header"}
+          force_cxx = any(f"-x{mode}" in extra for mode in cxx_modes) or any(
+              option == "-x" and mode in cxx_modes for option, mode in zip(extra, extra[1:])
+          )
+          if not force_cxx or any(arg.startswith("-std=") for arg in extra):
+              sys.exit()
+
+          database = Path(os.environ["DATABASE"])
+          cxx_extensions = {".C", ".cc", ".cp", ".cpp", ".cxx", ".c++", ".CPP", ".ixx", ".cppm"}
+          standards = set()
+          for command in json.loads(database.read_text(encoding="utf-8")):
+              if Path(command["file"]).suffix not in cxx_extensions:
+                  continue
+              args = command.get("arguments") or shlex.split(command["command"])
+              standards.add(next((arg for arg in reversed(args) if arg.startswith("-std=")), None))
+
+          if len(standards) == 1 and None not in standards:
+              print(standards.pop())
+          else:
+              print(
+                  "::warning::Could not infer one C++ standard for standalone headers; "
+                  "set -std= explicitly in extra_tidy_args.",
+                  file=sys.stderr,
+              )
+          PY
+          )"
+          if [ -n "$CXX_STANDARD_ARG" ]; then
+            ARGS="$ARGS $CXX_STANDARD_ARG"
           fi
 
           echo "clang-tidy compiler arguments: $ARGS"
